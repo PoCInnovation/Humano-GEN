@@ -1,144 +1,175 @@
 # Humano-GEN — Document de conception
 
-- **Statut** : Draft — à valider par l'équipe
+- **Statut** : Draft v2 — à valider par l'équipe
 - **Date** : 2026-12-02
 - **Branche** : `ali/conception`
-- **Portée** : conception uniquement (pas de plan d'implémentation)
+- **Note** : la v2 intègre les leçons de la référence [`IAPipeline3DLOCALV3`](https://github.com/divisio74/IAPipeline3DLOCALV3) — pipeline complète **déjà validée sur une RTX 3080 10 Go, ~40 min/monstre**. Les points encore ouverts sont marqués **[à confirmer]**.
+- **Portée** : conception uniquement (pas de plan d'implémentation).
+
+## 0. Ce qui change par rapport à la v1
+
+La référence prouve des choix différents de nos suppositions initiales :
+
+| Sujet | v1 (supposé) | v2 (aligné sur la référence validée) |
+|---|---|---|
+| Animation | Squelette + auto-rig (Rigify/UniRig) | **Sans squelette** : déformation de sommets (R-DMesh) → **morph targets glTF** ; le rig a été essayé puis écarté |
+| Matériel | RTX 4090 24 Go + 128 Go RAM | **Plancher réel 10 Go / 32 Go RAM** (RTX 3080) ; 24 Go = confort |
+| SAM 3 | Pièce centrale du détourage/segmentation | **Non utilisé** : détourage par **BiRefNet**, membres par le **directeur VLM** |
+| Vidéo | Optionnel | **Élément central** de la cohérence multi-vues (Wan 2.2 + LoRA orbite) |
+| 3D | Pixal3D direct | **Argile A2** (ControlNet Canny) **puis** Pixal3D multi-vues à caméras connues |
+| Sortie | GLB riggé idle+walk | **GLB morph targets**, marche en boucle **in-place** (~16k tris) + JSON vitesse |
 
 ## 1. Intention et pourquoi
 
-Transformer une **description texte** en **personnage 3D bipède** (monstre ou PNJ), **texturé, animé et optimisé**, directement intégrable dans un moteur de jeu. Objectif : des PNJ/monstres **uniques générés pour chaque partie**, avec une **démo jouable sous Godot**, le tout **100 % local**.
+Transformer une **description texte** en **monstre 3D texturé et animé**, **prêt pour un moteur de jeu**, sans intervention humaine, sur **une seule carte graphique grand public**. Objectif : des monstres/PNJ **uniques générés pour chaque partie**, avec une **démo jouable sous Godot**, le tout **100 % local**.
 
-Le « pourquoi » : aujourd'hui, produire un personnage 3D prêt pour le jeu demande des heures d'artiste. On veut une chaîne locale qui produit un asset **réellement généré** (pas assemblé), **prêt à l'emploi** (riggé + animé), en ~30-45 min par personnage.
+Pourquoi : produire un personnage de jeu demande des heures d'artiste ; on veut une chaîne locale qui livre un asset **réellement généré**, en ~40 min.
 
-## 2. Objectifs
+## 2. Objectifs (POC)
 
-- Entrée : un prompt texte (+ seed) décrivant un bipède.
-- Sortie : un `.glb` (glTF 2.0) **skinné**, avec clips **Idle** et **Walk**, matériau PBR unique et texture atlas optimisée.
-- **Drop-in** : s'importe dans **Godot** sans retouche (critère dur) ; Unity/Unreal visés via la conformité glTF standard (non validés dans le PoC).
-- **100 % local** : tous les poids auto-hébergés, aucune API externe sur les données.
-- Démo Godot : pool de monstres pré-générés + génération à la demande en tâche de fond.
+- **Entrée** : une fiche JSON (`id`, `concept` en phrases complètes, `desc_courte` avec le **nombre de chaque partie en toutes lettres**) + graines.
+- **Sortie** : `<id>_marche.glb` (morph targets) avec l'animation `marche` **en boucle et in-place**, ~16 000 triangles, couleur + normal map 2048 px ; plus `<id>_marche.json` (durée du cycle, vitesse, direction) — **le jeu déplace le monstre à cette vitesse**.
+- **Drop-in Godot 4.6** : importer le `.glb`, jouer `marche` en boucle.
+- **100 % local**, une carte grand public, un seul calcul GPU à la fois.
+- **Démo Godot** : pool pré-généré + génération en tâche de fond.
 
-## 3. Non-objectifs
+## 3. Non-objectifs (POC)
 
 - Réalité augmentée (abandonnée).
-- Génération temps réel (l'ordre de grandeur reste la dizaine de minutes par personnage).
-- Humanoïdes photoréalistes / visages AAA.
-- Interface web complète (la démo est Godot + orchestrateur CLI).
-- Support natif des quadrupèdes (cible = bipède).
-- Support garanti des morphologies très exotiques (bras multiples, proportions non humanoïdes).
+- Génération temps réel (~40 min par monstre).
+- **Autres animations que la marche** (idle, attaque, mort) → **roadmap**.
+- **Rig/squelette** pour le POC → **roadmap** (test MoCapAnything V2 en cours dans la référence).
+- Support garanti des **morphologies non-bipèdes très complexes** (membres hors du commun) : best-effort, limite connue.
+- Support garanti Unity/Unreal (POC = Godot 4.6).
 
 ## 4. Anti-objectifs (échec même si « ça marche »)
 
 - Un asset pré-fait réassemblé au lieu d'être généré par la chaîne.
-- Un GLB statique ou non animé (non conforme à « prêt à l'emploi »).
+- Un GLB non animé.
 - Une dépendance à un service propriétaire externe.
 - Un résultat qui ne s'importe pas proprement dans Godot.
 
 ## 5. Contraintes
 
-- **Matériel** : station RTX 4090 **24 Go** + **128 Go** RAM + 2 To NVMe, Ubuntu 24.04, driver NVIDIA, CUDA 12.x, PyTorch.
-- **Séquentiel obligatoire** : chaque étape sature la VRAM → orchestrateur avec chargement/déchargement de modèles.
-- **Licences** : Qwen-Image-2.1 est sous *Qwen Research License* (pas Apache) — à vérifier pour un usage produit ; prévoir une variante de remplacement si besoin.
-- **Poses caméra** : Pixal3D multi-vues exige des poses exactes (`transforms.json`).
+- **Matériel plancher prouvé** : RTX 3080 **10 Go** + **32 Go** RAM + ~120 Go de disque, ~40 min/monstre. **Recommandé** : 24 Go + 128 Go pour la marge (le débordement en VRAM partagée ralentit jusqu'à ×7).
+- **Un seul calcul GPU à la fois** ; ne **jamais** lancer une scène 3D (Godot/Blender interactif) pendant une fabrication.
+- **Environnements Python isolés** par modèle (versions de torch différentes).
+- **RAM** : le serveur ComfyUI monte à ~24 Go pendant le chargement de Wan 14B.
+- **Licences** des modèles tiers : à vérifier avant distribution (Qwen-Image-2.1 = *Qwen Research License*, etc.).
+- Référence tournée sous **Windows + Git Bash** ; à adapter pour Linux.
 
-## 6. Décisions arrêtées
+## 6. Décisions arrêtées (alignées sur la référence)
 
 | Sujet | Décision |
 |---|---|
-| Rig | Template bipède (Rigify) + fitting guidé par SAM 3 ; **fallback UniRig** pour morphologies exotiques |
-| Démo | **Pool pré-généré** + file de génération en tâche de fond |
-| Station | **RTX 4090 24 Go + 128 Go RAM + 2 To NVMe** ; upgrade 48 Go seulement si la Phase 0 échoue |
-| Détourage | **RGBA natif** de Qwen-Image-2.1 (SAM 3 réservé aux parties/tracking) |
-| Orchestration | Orchestrateur **Python** unique (queue + model manager), étapes séquentielles |
-| Export | glTF 2.0 binaire (`.glb`), squelette + skin + clips |
+| Entrée | **Fiche JSON** : la qualité dépend surtout d'elle (phrases complètes, nombres en toutes lettres) |
+| Concepts | **Qwen-Image-2.1** (GGUF Q8) ; juge **Qwen3-VL-4B** (vérifie nombres, cadrage, pose ; ex æquo → silhouette la plus écartée) |
+| Vidéo de tour | **Wan 2.2 I2V A14B Q4_K_M** + LoRA **Lightx2v 4 pas** + LoRA **orbite** (déclencheur « orbit 360 ») |
+| Vues 3D | **4 vues** choisies (VLM + flux optique + profils interpolés), **caméras connues** (azimut 0/90/180/270) |
+| Argile | **ControlNet Canny SDXL**, gris recalé dans [55, 215] — rend le relief lisible |
+| 3D | **Pixal3D multi-vues** (forme depuis argiles) **puis texture** depuis les vues couleur |
+| Détourage | **BiRefNet** (GPU/CPU). **SAM 3 non requis** (optionnel) |
+| Directeur | **Qwen3-VL-4B** → rapport membres/objets/articulations ; **« le modèle 3D fait foi »** (il décrit, il ne corrige pas) |
+| Animation | LLM (allure adaptée au corps) → vidéo Wan de profil → masques BiRefNet → **R-DMesh bf16** (déformation de sommets, **sans squelette**) → boucle |
+| Export | glTF **morph targets** (une cible/image), marche **in-place**, ~16k tris, couleur + normal 2048, + JSON vitesse |
+| Orchestration | **Fiche JSON + chaîne de scripts** avec **reprise automatique** ; venvs isolés |
+| Station | Plancher **10 Go** prouvé ; **24 Go recommandé** |
 
-## 6bis. Périmètre retenu (à confirmer par l'équipe)
-
-- **Morphologies** : exigence dure = **bipède humanoïde standard**. Les chaînes secondaires (queue, ailes) sont un **best-effort** via le fallback UniRig ; les bras supplémentaires et proportions très non humaines ne sont pas garantis.
-- **Moteurs** : **Godot = critère dur** (démo + acceptance). Unity/Unreal visés via la conformité glTF standard, **non validés** dans le PoC.
-- **Démo jouable** : personnage contrôlé — spawn dans une arène, `Idle` par défaut, locomotion joueur (WASD) avec clips **in-place** + caméra ; root motion optionnel.
+**Pose de référence obligatoire** (dans le `concept`) : membres **séparés du corps par un vide visible** (A-pose, pattes en étoile), une seule créature, fond gris uni sans sol ni ombre — sinon la 3D soude les bras au tronc et l'animation crée des « membranes ».
 
 ## 7. Architecture — pipeline
 
 | Étape | Opération | Modèle / outil | Sortie |
 |---|---|---|---|
-| A | 3 images de face RGBA, meilleure choisie | Qwen-Image-2.1 (INT8) + Qwen3-VL | image RGBA retenue |
-| B | Turntable vidéo à **orbite 360° contrôlée** (caméra tous les 90°) | Wan 2.2 (5B / 14B FP8) + LoRA orbite | vidéo orbitale |
-| C | Extraction 4 vues 0/90/180/270 + poses | code | 4 vues RGBA + `transforms.json` |
-| D | Reconstruction 3D (forme + texture PBR) | Pixal3D multi-vues (`--low_vram`) | GLB statique PBR |
-| E | Segmentation membres + objets tenus | Qwen3-VL + SAM 3 (texte + tracking) | masques de parties |
-| F | Auto-rig + skinning | Rigify template bipède + fitting ; fallback UniRig | squelette + poids |
-| G | Marche de profil → motion (Walk) | Wan + SAM 3 tracking → R-DMesh | séquence 4D / motion |
-| H | Idle procédural + retarget/bake Idle & Walk | Blender + code | clips d'animation |
-| I | Optimisation (decimate, LOD, atlas, 1 matériau) | code + Blender | GLB optimisé |
-| J | Démo Godot | Godot 4 | scène jouable |
+| A | 3 concepts de face (3 graines) | Qwen-Image-2.1 | `cand_*.png` |
+| B | Choix du concept | Qwen3-VL-4B | `choix.json` |
+| C | Vidéo de tour 360° | Wan 2.2 14B + Lightx2v + LoRA orbite | vidéo orbitale |
+| D | Choix des 4 vues + argiles | VLM + flux optique ; ControlNet Canny SDXL | 4 vues argile + couleur + caméras |
+| E | Forme 3D + texture | Pixal3D multi-vues | `tex_p3d.glb`, `geo_16k.glb` |
+| F | Directeur : membres/objets/articulations | Qwen3-VL-4B | `directeur2/rapport.txt` |
+| G | Marche : allure → vidéo profil → masques → R-DMesh | LLM + Wan + BiRefNet + R-DMesh | `rdmesh_marche_trajs.npz` |
+| H | Boucle + vitesse | code (numpy) | `*_boucle.npz` + JSON |
+| I | Export moteur (morph targets + cuisson) | Blender 5.1 | `final/<id>_marche.glb` |
+| J | Démo Godot | Godot 4.6 | scène jouable |
 
-**Idle** : animation procédurale courte (respiration/léger balancement) bakée sur le rig — choix par défaut du builder ; une variante générée pourra être ajoutée ensuite.
+**Durées mesurées** (RTX 3080, ~40 min) : concepts 4 min · choix 1 min · tour 4 min · vues 40 s · argiles+Pixal3D 16 min · directeur 3 min · marche 8 min · boucle+export 1 min.
 
-**Contrat de sortie (glTF)** : binaire `.glb`, Y-up, mètres, forward −Z ; un mesh skinné principal ; un matériau PBR + atlas (≤ 4096 px) ; squelette en convention humanoïde (pour retarget) ; clips `Idle` et `Walk` bouclés, **in-place** (locomotion pilotée par le code moteur, root motion optionnel), échantillonnés à 30 fps ; LOD0 cible ~15-40k tris (valeurs ajustables par le builder), LOD1/LOD2 optionnels.
+## 8. Conventions à respecter
 
-**Temps cible** : ~30-45 min par personnage sur 24 Go, avec swap de modèles.
+- **Repère glTF** : Y vers le haut, **avant = +Z**, **gauche = +X**. Blender importe en Z-up : glTF (x, y, z) → Blender (x, −z, y).
+- **Azimut caméra** : 0 = face, 90 = profil gauche, 180 = dos, 270 = profil droit.
+- **R-DMesh** : maillage ≤ 8 192 sommets (`geo_16k` = 16k faces ≈ 7 500 verts) ; vidéo sur **fond noir**, 65 premières images, recadrée **256×256**, interpolée **16 → 32 img/s** ; **maillage pivoté** face caméra ; `bf16`, `--num_hops 5 --alpha_hops 0.7 --num_traj 4096 --guidance_scale 1.5` ; créature sombre éclaircie au gamma.
+- **In-place** : l'avancée est retirée de l'animation ; la vitesse est donnée au jeu via le JSON.
 
-## 8. Composants logiciels
+## 9. Rôles (architecture cognitive)
 
-- **Orchestrateur** : file de jobs, model manager (load/unload), reprise sur erreur, journalisation.
-- **Modules d'étape** A→I : un module par étape, interfaces de fichiers (images, vidéos, `transforms.json`, GLB, masques).
-- **Optimiseur / exporteur** : décimation, LOD, atlas, validation glTF.
-- **Démo Godot** : saisie de prompt, pool pré-généré, file de génération, scène jouable.
-- **Stockage** : répertoire par personnage (prompt, seed, intermédiaires, `.glb` final).
+- **Cerveau** (LLM) : écrit la fiche, les consignes (allure de marche adaptée au corps).
+- **Yeux** (VLM Qwen3-VL-4B) : choisit concepts/vues, rédige le rapport des membres.
+- **Mains** (code) : rendus, mesures, géométrie, assemblage, export.
+- **Mémoire** (fiche + rapport) : suit le monstre d'étape en étape.
+- **Principe** : le modèle 3D fait foi ; on évite les boucles « générer → contrôler → régénérer » coûteuses.
 
-## 8bis. Contrat d'intégration démo ↔ orchestrateur
+## 10. Contrat de sortie (POC)
 
-- **Même machine** : Godot et l'orchestrateur tournent sur la station GPU.
-- **File locale** : un service (socket TCP/HTTP local ou file-surveillance) expose `submit(prompt)`, `status(job_id)`, `get_asset(job_id)`.
-- **États** : `queued` → `running` (étape courante + progression) → `done` | `failed`.
-- **Temps long** : la démo ne bloque pas ; elle affiche la progression et charge le `.glb` à `done`.
-- **Échec** : message d'erreur + relance possible ; les intermédiaires sont conservés pour debug.
+- `.glb` glTF avec **morph targets** (une cible par image) et animation `marche` **en boucle, in-place**.
+- ~16 000 triangles, texture couleur + normal map 2048 px cuites.
+- `.json` compagnon : `duree_s`, `vitesse_unites_par_s`, `direction_xy`.
+- Import direct dans **Godot 4.6** ; le jeu déplace le perso à la vitesse du JSON.
 
-## 9. Milestones et critères de validation
+## 11. Milestones et critères de validation
 
 | Phase | Contenu | Critère de sortie |
 |---|---|---|
-| **0 — Bench** (1-2 sem) | Installation ; **figer dépôts/versions exacts de chaque modèle + fallback documenté** ; benchmark VRAM/temps sur 3 prompts | Rapport chiffré ; go/no-go 24 Go |
-| **1 — Chaîne statique** | Orchestrateur + A→D | GLB texturé s'ouvre dans Godot/Blender, dos cohérent |
-| **2 — SAM 3** | Étape E | Masques propres sur ≥ 5 personnages |
-| **3 — Rig + anim** | F→H | GLB skinné, Idle+Walk jouent dans Godot sans distorsion |
-| **4 — Optimisation** | I | Polycount cible, 1 matériau, import sans warning |
-| **5 — Démo Godot** | J + UI + pool + file | Démo jouable de bout en bout |
+| **0 — Bench** | Installation (venvs isolés), téléchargement modèles, benchmark VRAM/temps sur 3 fiches | Rapport chiffré ; go/no-go matériel |
+| **1 — Chaîne statique** | A→E : concepts → tour → vues → argiles → Pixal3D | GLB texturé cohérent (dont le dos) |
+| **2 — Directeur** | F : rapport membres/objets | Rapport exploitable sur ≥ 5 monstres |
+| **3 — Marche** | G→H : allure → vidéo → R-DMesh → boucle | GIF/marche lisible et bouclée |
+| **4 — Export** | I : morph targets + cuisson | `.glb` joue `marche` dans Godot 4.6 |
+| **5 — Démo Godot** | J + pool + file de fond | Démo jouable de bout en bout |
 | **6 — Polish** | Benchmarks qualité, docs, licences | Rapport final |
 
-## 9bis. Harnais de validation
-
-- **Jeu fixe** : N ≥ 10 prompts + seeds documentés (bipèdes variés), rejoués à chaque phase.
-- **Rubrique** (0-2 par critère) : import Godot sans warning ; clips Idle/Walk fonctionnels ; polycount et 1 matériau ; cohérence des vues (dont le dos) ; absence de distorsion ; qualité texture.
-- **Gates** : un critère bloquant non satisfait = phase non validée ; le jeu de prompts et la rubrique évoluent en Phase 6.
-
-## 10. Risques et mitigations
+## 12. Risques et mitigations (issus de la référence)
 
 | Risque | Mitigation |
 |---|---|
-| Auto-rig sur monstres stylisés | Rig template prioritaire ; UniRig en secours ; gate de validation en Phase 3 |
-| Retarget 2D→3D de la marche | R-DMesh + SAM 3 tracking ; text-to-motion en secours |
-| Poses caméra Pixal3D inexactes | Turntable à orbite LoRA contrôlée → `transforms.json` exact |
-| Mix « argile forme / couleur texture » | Expérimenter le conditionnement Pixal3D par étage (shape sur clay, tex sur couleur) |
-| VRAM 24 Go insuffisante | Quantization (INT8/FP8/GGUF) + swap ; bench Phase 0 tranche |
-| Licences | Vérification Phase 6 ; variante Apache de remplacement |
-| Fidélité export glTF (skin/clips) | Validation Godot+Blender à chaque phase |
+| Créatures non-bipèdes à membres hors du commun (point faible de l'animation) | Limiter la complexité à Slenderman/araignée ; profil + `geo_16k` pivoté ; éviter les corps trop fournis |
+| Parties cachées qui disparaissent de profil (Wan) | Contrôles automatiques + re-graine ; verdict humain sur le GIF |
+| Débordement VRAM partagée (×7 plus lent) | Un seul calcul GPU ; fermer scènes 3D/overlays ; 24 Go recommandé |
+| Concepts au mauvais nombre de parties | `desc_courte` avec nombres en toutes lettres ; juge VLM ; autres graines |
+| Jonction de boucle visible | Découpe au creux de ressemblance ; écart de 2-6 % réparti |
+| Texture sombre/incorrecte | Neutraliser le métallique ; vérifier l'alignement de cuisson ; relancer |
+| Rig/squelette non disponible (POC) | Assumé : morph targets pour le POC ; squelette = roadmap (MoCapAnything V2) |
+| Licences | Vérification en Phase 6 ; variantes de remplacement |
 
-## 11. Laissé au builder (à trancher pendant l'implémentation)
+## 13. Laissé au builder
 
-- Algorithme exact de fitting du squelette template (heuristique géométrique vs apprise) et convention de nommage des os.
-- Stratégie précise de retarget R-DMesh → rig (bake direct vs retarget sur clips).
-- Paramètres Pixal3D : résolution, `--low_vram`, mix clay/couleur.
-- Cibles finales : polycount/LOD, taille d'atlas, fps et durées Idle/Walk.
-- Politique de licences et modèle de remplacement si nécessaire.
+- Figer les **versions/commits** exacts des modèles et dépôts tiers (+ patchs R-DMesh) en Phase 0.
+- Adapter la chaîne **Windows/Git Bash → Linux** (Blender 5.1, ffmpeg, chemins absolus).
+- Réglages Pixal3D (résolution, `--low_vram`, étapes) : ne pas réduire pour gagner du temps (le détail se perd).
+- Contrat exact de la démo Godot : version moteur, mode de locomotion, format d'échange avec l'orchestrateur.
+- Politique de licences et modèles de remplacement.
 
-## 12. Critères d'acceptation
+## 14. Critères d'acceptation
 
 Générer N ≥ 10 monstres uniques, chacun produisant un `.glb` qui :
 
-1. s'importe dans Godot sans warning ;
-2. possède un squelette et les clips Idle + Walk fonctionnels ;
-3. respecte le budget de polycount et un matériau unique ;
-4. provient réellement de la chaîne texte→3D (aucun asset pré-fait).
+1. s'importe dans **Godot 4.6** sans warning ;
+2. joue l'animation `marche` **en boucle, in-place** ;
+3. respecte le budget (~16k tris, une texture couleur + normal 2048) ;
+4. provient réellement de la chaîne texte→3D (aucun asset pré-fait) ;
+5. garde toutes ses parties pendant toute la marche (vérifié au GIF, verdict humain).
+
+## 15. Référence et essais écartés
+
+**Référence** : `IAPipeline3DLOCALV3` (RTX 3080 10 Go, ~40 min/monstre), validée sur humanoïde, araignée, loup, limace, Godzilla, objet tenu ; export testé dans Godot 4.6.
+
+**Essais écartés à ne pas refaire sans raison nouvelle** :
+- Générer chaque vue séparément (vues contradictoires) ;
+- TRELLIS.2 multi-vues ;
+- Hunyuan3D (licence, moins de détail) ;
+- Rig + animation de squelette classique (Puppeteer, MoCapAnything, UniMate) — **au profit de R-DMesh par sommets** (le squelette reste une piste roadmap) ;
+- Marche filmée de face (pas timides) ;
+- Orbite caméra pendant l'action (R-DMesh déforme au-delà de 90°) ;
+- Moins d'étapes de calcul pour gagner du temps (perte de détail pour 2-3 min).
+
+**Rôles des modèles** : LLM (cerveau) · Qwen3-VL-4B (yeux) · code (mains) · fiche/rapport (mémoire).
