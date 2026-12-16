@@ -1,26 +1,82 @@
-> If you see this section, you've just created a repository using [PoC Innovation's Open-Source project template](https://github.com/PoCInnovation/open-source-project-template). Check the [getting started guide](./.github/getting-started.md).
+# Humano-GEN
 
-# [PROJECT'S NAME]
+**Turn one sentence into a realistic, animated 3D human, with Claude and Blender.**
 
-[Project's description]
+> 🚧 **Early stage.** The [architecture](./ARCHITECTURE.md) is written, the code is not. There is nothing to run yet, and the sections below say what is planned.
+
+AI assistants can write Blender scripts, but a human body modelled from code rarely looks right, and each correction costs more time and tokens. Humano-GEN takes the modelling away from the AI: Claude describes the character, and a tested Python kit builds it from ready-made parts.
+
+The goal is a complete pipeline, from text to animated character, that runs on your own computer with a regular Claude subscription and no paid 3D generation service.
 
 ## How does it work?
 
-[Explain how this project is working]
+```mermaid
+flowchart LR
+    A["Your sentence"] --> B["Claude writes<br>a short spec"]
+    B --> C["Python kit builds<br>the human in Blender"]
+    C --> D{"Automatic<br>checks"}
+    D -- fail --> B
+    D -- pass --> E["Claude reviews<br>one preview image"]
+    E -- fix --> B
+    E -- good --> F["Final video,<br>.blend and .glb"]
+```
+
+1. **Claude writes a spec**, a short file that describes the body, face, skin, hair, outfit and motion.
+2. **The kit builds the character** in Blender from a library of validated parts and real motion capture.
+3. **Automatic checks** catch defects without using the AI: sliding feet, clothes clipping through the body, impossible joints.
+4. **Claude reviews a single image** and adjusts the spec, 3 attempts at most.
+5. **Blender renders** the final video and exports the files.
+
+An extract from a spec:
+
+```json
+{
+  "name": "martha",
+  "body": { "sex": "female", "age": 60, "height_cm": 163, "weight": 0.3 },
+  "hair": { "preset": "bun_02", "color": "grey" },
+  "motion": { "preset": "tired_walk_01", "duration_s": 6 }
+}
+```
+
+It builds on [MPFB](https://extensions.blender.org/add-ons/mpfb/) (the MakeHuman add-on for Blender) for bodies, motion capture for movement, and Cycles for the final render. The [architecture document](./ARCHITECTURE.md) covers the design, technical choices and risks.
+
+### Roadmap
+
+- [ ] **Step 0:** measure what Claude spends on a character without the kit
+- [ ] **Step 1:** generate 3 different still humans from 3 specs
+- [ ] **Step 2:** make them walk
+- [ ] **Step 3:** make them realistic (skin, eyes, hair, lighting)
+- [ ] **Step 4:** go from one sentence to a finished character
+- [ ] **Step 5:** grow the library of faces, outfits and motions
+- [ ] **Step 6:** extend the approach to animals, furniture and objects
 
 ## Getting Started
 
 ### Installation
 
-[Explain how to install all of the project's dependencies]
+The kit is not available yet. To prepare your machine for development:
+
+1. Install [Blender](https://www.blender.org/download/). Development targets version 5.1.
+2. In Blender, install **MPFB** from `Edit > Preferences > Get Extensions`.
+3. Download the MakeHuman system assets pack, load it with MPFB's `Load pack from zip file`, then restart Blender.
+4. Install [Claude Code](https://code.claude.com/docs) and sign in with your Claude subscription.
+5. Clone this repository:
+
+```sh
+git clone https://github.com/PoCInnovation/Humano-GEN.git
+```
 
 ### Quickstart
 
-[Explain how to run this project]
+*Planned for step 4.* From Claude Code, in this repository:
+
+```
+/human 60-year-old woman, slim, grey hair, tired walk
+```
 
 ### Usage
 
-[Explain how to use this project]
+*Planned.* Each character will have its own folder in `characters/`, with its spec, preview, video and 3D files. To change a character, you will edit its spec or ask Claude to, then build it again.
 
 ## Get involved
 
@@ -30,13 +86,7 @@ If you're interested in how the project is organized at a higher level, please c
 
 ## Our PoC team ❤️
 
-Developers
-| [<img src="https://github.com/MrZalTy.png?size=85" width=85><br><sub>[Developer's name]</sub>](https://github.com/MrZalTy) | [<img src="https://github.com/MrZalTy.png?size=85" width=85><br><sub>[Developer's name]</sub>](https://github.com/MrZalTy) | [<img src="https://github.com/MrZalTy.png?size=85" width=85><br><sub>[Developer's name]</sub>](https://github.com/MrZalTy)
-| :---: | :---: | :---: |
-
-Manager
-| [<img src="https://github.com/adrienfort.png?size=85" width=85><br><sub>[Manager's name]</sub>](https://github.com/adrienfort)
-| :---: |
+The team list is coming soon.
 
 <h2 align=center>
 Organization
